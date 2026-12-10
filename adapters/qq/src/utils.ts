@@ -8,6 +8,23 @@ function messageSceneIndex(data: QQ.UserMessage, key: string) {
   return data.message_scene?.ext?.find(value => value.startsWith(prefix))?.slice(prefix.length)
 }
 
+const groupDisplayNames = new WeakMap<QQBot['config'], Map<string, string>>()
+
+function getGroupDisplayName(bot: QQBot, groupId: string, user: QQ.UserMessage['author']) {
+  const name = user.member_nickname?.trim() || user.username?.trim()
+  if (!groupId) return name
+
+  // Cordis can wrap the same bot in different proxies depending on the caller.
+  let names = groupDisplayNames.get(bot.config)
+  const key = JSON.stringify([groupId, user.id])
+  if (!name) return names?.get(key)
+  if (!names) groupDisplayNames.set(bot.config, names = new Map())
+  names.delete(key)
+  names.set(key, name)
+  if (names.size > 1000) names.delete(names.keys().next().value)
+  return name
+}
+
 export const decodeGuild = (guild: QQ.Guild): Universal.Guild => ({
   id: guild.id,
   name: guild.name,
@@ -113,12 +130,16 @@ export function decodeGroupMessage(
   const attachedFace = new Set<number>() // attachments 下标
   if (data.msg_elements?.length && data.content[0] === ' ') data.content = data.content.slice(1)
   message.elements = decodeGroupMessageContent(data.content, data.attachments ?? [], attachedFace)
+  const authorName = getGroupDisplayName(bot, data.group_id, data.author)
   const mentionMap = new Map<string, h>()
   for (const mention of data.mentions ?? []) {
     // 这个 id 和 bot selfId 不一样
-    if (mention.is_you && mention.scope === 'single') mentionMap.set(mention.id, h.at(bot.selfId))
-    else if (mention.scope === 'all') mentionMap.set('all', h.at({ type: 'all' }))
-    else mentionMap.set(mention.id, h.at(mention.id))
+    if (mention.scope === 'all') {
+      mentionMap.set('all', h.at({ type: 'all' }))
+    } else {
+      const name = getGroupDisplayName(bot, data.group_id, mention) || (mention.is_you ? bot.user?.name : undefined)
+      mentionMap.set(mention.id, h.at(mention.is_you ? bot.selfId : mention.id, { name }))
+    }
   }
   message.elements = h.transform(message.elements, {
     text: (attrs) => {
@@ -169,7 +190,7 @@ export function decodeGroupMessage(
     cacheMessage(bot, data.group_id || data.author.id, !data.group_id, {
       id: message.id,
       user: payload.user,
-      member: payload.member,
+      member: authorName ? { ...payload.member, nick: authorName } : payload.member,
     }, index)
   }
   return message
@@ -283,7 +304,10 @@ export async function adaptSession<C extends Context = Context>(bot: QQBot<C>, i
     session.isDirect = false
     decodeGroupMessage(bot, input.d, session.event.message = {}, session.event)
     session.channelId = session.guildId
-    session.elements.unshift(h.at(session.selfId))
+    const first = session.elements[0]
+    if (first?.type !== 'at' || first.attrs.id !== session.selfId) {
+      session.elements.unshift(h.at(session.selfId, { name: bot.user?.name }))
+    }
   } else if (input.t === 'C2C_MESSAGE_CREATE') {
     session.type = 'message'
     session.isDirect = true
