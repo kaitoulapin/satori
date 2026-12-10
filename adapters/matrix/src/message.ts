@@ -1,9 +1,41 @@
 import { Context, MessageEncoder, segment, Universal } from '@satorijs/core'
 import { MatrixBot } from './bot'
 
+const formattingTags = new Map([
+  ['b', 'strong'], ['strong', 'strong'],
+  ['i', 'em'], ['em', 'em'],
+  ['u', 'u'], ['ins', 'u'],
+  ['s', 'del'], ['del', 'del'],
+  ['code', 'code'],
+])
+
 export class MatrixMessageEncoder<C extends Context = Context> extends MessageEncoder<C, MatrixBot<C>> {
   private buffer: string = ''
+  private html = ''
+  private hasFormatting = false
+  private openTags: { open: string; close: string }[] = []
   private reply: Universal.Message = null
+
+  private appendText(text: string) {
+    if (!text) return
+    if (!this.html && this.openTags.length) {
+      this.html = this.openTags.map(tag => tag.open).join('')
+      this.hasFormatting = true
+    }
+    this.buffer += text
+    this.html += segment.escape(text).replace(/\r?\n/g, '<br>')
+  }
+
+  private async renderFormatted(children: segment[], open: string, close: string) {
+    if (this.html) {
+      this.html += open
+      this.hasFormatting = true
+    }
+    this.openTags.push({ open, close })
+    await this.render(children)
+    this.openTags.pop()
+    if (this.html) this.html += close
+  }
 
   async sendMedia(url: string, mediaType: 'file' | 'image' | 'video' | 'audio') {
     try {
@@ -24,15 +56,21 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
     if (!this.buffer) return
     try {
       const session = this.bot.session(this.session)
-      if (this.reply) {
-        this.buffer = `> <${this.reply.user.id}> ${this.reply.content}\n\n` + this.buffer
-      }
+      const body = this.reply
+        ? `> <${this.reply.user.id}> ${this.reply.content}\n\n${this.buffer}`
+        : this.buffer
+      // Media can flush a text chunk while its enclosing tags are still open.
+      const formatted = this.hasFormatting
+        ? this.html + this.openTags.map(tag => tag.close).reverse().join('')
+        : undefined
       const id = await this.bot.internal.sendTextMessage(
-        this.channelId, this.buffer, this.reply?.id,
+        this.channelId, body, this.reply?.id, formatted,
       )
       session.messageId = id
       this.results.push(session.event.message)
       this.buffer = ''
+      this.html = ''
+      this.hasFormatting = false
       this.reply = null
     } catch (e) {
       this.errors.push(e)
@@ -41,46 +79,34 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
 
   async visit(element: segment) {
     const { type, attrs, children } = element
+    const tag = formattingTags.get(type)
     if (type === 'text') {
-      this.buffer += attrs.content.replace(/[\\*_`~|]/g, '\\$&')
-    } else if (type === 'b' || type === 'strong') {
-      this.buffer += '**'
-      await this.render(children)
-      this.buffer += '**'
-    } else if (type === 'i' || type === 'em') {
-      this.buffer += '*'
-      await this.render(children)
-      this.buffer += '*'
-    } else if (type === 'u' || type === 'ins') {
-      this.buffer += '__'
-      await this.render(children)
-      this.buffer += '__'
-    } else if (type === 's' || type === 'del') {
-      this.buffer += '~~'
-      await this.render(children)
-      this.buffer += '~~'
-    } else if (type === 'code') {
-      this.buffer += '`'
-      await this.render(children)
-      this.buffer += '`'
+      this.appendText(attrs.content)
+    } else if (tag) {
+      await this.renderFormatted(children, `<${tag}>`, `</${tag}>`)
     } else if (type === 'a') {
-      this.buffer += '['
-      await this.render(children)
-      this.buffer += `](${attrs.href})`
+      const { href } = attrs
+      if (typeof href === 'string' && /^(https?|ftp|mailto|magnet|matrix):/i.test(href)) {
+        const label = children.map(child => child.toString(true)).join('')
+        await this.renderFormatted(children.length ? children : [segment.text(href)], `<a href="${segment.escape(href, true)}">`, '</a>')
+        if (label && label !== href) this.buffer += ` (${href})`
+      } else {
+        await this.render(children)
+      }
     } else if (type === 'br') {
-      this.buffer += '\n'
+      this.appendText('\n')
     } else if (type === 'p') {
-      if (!this.buffer.endsWith('\n')) this.buffer += '\n'
+      if (!this.buffer.endsWith('\n')) this.appendText('\n')
       await this.render(children)
-      if (!this.buffer.endsWith('\n')) this.buffer += '\n'
+      if (!this.buffer.endsWith('\n')) this.appendText('\n')
     } else if (type === 'at') {
       if (attrs.id) {
-        this.buffer += ` @${attrs.id} `
+        this.appendText(` @${attrs.id} `)
       } else if (attrs.type === 'all') {
-        this.buffer += ` @room `
+        this.appendText(' @room ')
       }
     } else if (type === 'sharp' && attrs.id) {
-      this.buffer += ` #${attrs.id} `
+      this.appendText(` #${attrs.id} `)
     } else if ((type === 'image' || type === 'img' || type === 'video' || type === 'record' || type === 'file') && (attrs.src || attrs.url)) {
       await this.flush()
       const matrixType = type === 'record' ? 'audio' : type === 'img' ? 'image' : type
