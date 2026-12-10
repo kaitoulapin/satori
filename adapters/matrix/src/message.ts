@@ -1,4 +1,4 @@
-import { Context, MessageEncoder, segment, Universal } from '@satorijs/core'
+import { Context, MessageEncoder, segment } from '@satorijs/core'
 import { MatrixBot } from './bot'
 
 const formattingTags = new Map([
@@ -14,7 +14,7 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
   private html = ''
   private hasFormatting = false
   private openTags: { open: string; close: string }[] = []
-  private reply: Universal.Message = null
+  private replyId?: string
 
   private appendText(text: string) {
     if (!text) return
@@ -42,11 +42,11 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
       const session = this.bot.session(this.session)
       const { data, filename, type } = await this.bot.ctx.http.file(url)
       const id = await this.bot.internal.sendMediaMessage(
-        this.channelId, mediaType, Buffer.from(data), this.reply?.id, type, filename,
+        this.channelId, mediaType, Buffer.from(data), this.replyId, type, filename,
       )
       session.messageId = id
       this.results.push(session.event.message)
-      this.reply = null
+      this.replyId = undefined
     } catch (e) {
       this.errors.push(e)
     }
@@ -56,22 +56,19 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
     if (!this.buffer) return
     try {
       const session = this.bot.session(this.session)
-      const body = this.reply
-        ? `> <${this.reply.user.id}> ${this.reply.content}\n\n${this.buffer}`
-        : this.buffer
       // Media can flush a text chunk while its enclosing tags are still open.
       const formatted = this.hasFormatting
         ? this.html + this.openTags.map(tag => tag.close).reverse().join('')
         : undefined
       const id = await this.bot.internal.sendTextMessage(
-        this.channelId, body, this.reply?.id, formatted,
+        this.channelId, this.buffer, this.replyId, formatted,
       )
       session.messageId = id
       this.results.push(session.event.message)
       this.buffer = ''
       this.html = ''
       this.hasFormatting = false
-      this.reply = null
+      this.replyId = undefined
     } catch (e) {
       this.errors.push(e)
     }
@@ -112,7 +109,7 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
       const matrixType = type === 'record' ? 'audio' : type === 'img' ? 'image' : type
       await this.sendMedia(attrs.src || attrs.url, matrixType)
     } else if (type === 'quote') {
-      this.reply = await this.bot.getMessage(this.channelId, attrs.id)
+      this.replyId = attrs.id
     } else if (type === 'message') {
       await this.flush()
       await this.render(children, true)
