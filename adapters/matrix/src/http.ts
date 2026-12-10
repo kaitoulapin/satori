@@ -45,10 +45,15 @@ export class HttpAdapter<C extends Context = Context> extends Adapter<C, MatrixB
     try {
       await bot.initialize()
       bot.online()
+      bot.startPresenceUpdates()
     } catch (e) {
       bot.logger.error('failed to initialize', e)
       throw e
     }
+  }
+
+  async disconnect(bot: MatrixBot): Promise<void> {
+    bot.stopPresenceUpdates()
   }
 
   private transactions(ctx: KoaContext, bots: MatrixBot[], txnId: string) {
