@@ -1,5 +1,7 @@
 import { Context, MessageEncoder, segment } from '@satorijs/core'
 import { MatrixBot } from './bot'
+import { Internal } from './types'
+import { virtualUser } from './virtual-user'
 
 const formattingTags = new Map([
   ['b', 'strong'], ['strong', 'strong'],
@@ -15,6 +17,10 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
   private hasFormatting = false
   private openTags: { open: string; close: string }[] = []
   private replyId?: string
+
+  private get internal(): Internal {
+    return this.options[virtualUser] ?? this.bot.internal
+  }
 
   private appendText(text: string) {
     if (!text) return
@@ -39,13 +45,11 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
 
   async sendMedia(url: string, mediaType: 'file' | 'image' | 'video' | 'audio') {
     try {
-      const session = this.bot.session(this.session)
       const { data, filename, type } = await this.bot.ctx.http.file(url)
-      const id = await this.bot.internal.sendMediaMessage(
+      const id = await this.internal.sendMediaMessage(
         this.channelId, mediaType, Buffer.from(data), this.replyId, type, filename,
       )
-      session.messageId = id
-      this.results.push(session.event.message)
+      this.results.push({ id })
       this.replyId = undefined
     } catch (e) {
       this.errors.push(e)
@@ -55,16 +59,14 @@ export class MatrixMessageEncoder<C extends Context = Context> extends MessageEn
   async flush() {
     if (!this.buffer) return
     try {
-      const session = this.bot.session(this.session)
       // Media can flush a text chunk while its enclosing tags are still open.
       const formatted = this.hasFormatting
         ? this.html + this.openTags.map(tag => tag.close).reverse().join('')
         : undefined
-      const id = await this.bot.internal.sendTextMessage(
+      const id = await this.internal.sendTextMessage(
         this.channelId, this.buffer, this.replyId, formatted,
       )
-      session.messageId = id
-      this.results.push(session.event.message)
+      this.results.push({ id })
       this.buffer = ''
       this.html = ''
       this.hasFormatting = false

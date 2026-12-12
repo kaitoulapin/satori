@@ -1,8 +1,9 @@
-import { Bot, Context, HTTP, omit, Schema, Universal } from '@satorijs/core'
+import { Bot, Context, HTTP, omit, Schema, segment, Universal } from '@satorijs/core'
 import { HttpAdapter } from './http'
 import { MatrixMessageEncoder } from './message'
 import * as Matrix from './types'
 import { adaptMessage, decodeUser, dispatchSession, getMemberDisplayNames } from './utils'
+import { VirtualAuthor, virtualUser, VirtualUsers } from './virtual-user'
 
 export class MatrixBot<C extends Context = Context> extends Bot<C, MatrixBot.Config> {
   static MessageEncoder = MatrixMessageEncoder
@@ -16,6 +17,7 @@ export class MatrixBot<C extends Context = Context> extends Bot<C, MatrixBot.Con
 
   private disposePresence?: () => void
   private memberDisplayNames = new Map<string, Map<string, string>>()
+  private virtualUsers = new VirtualUsers(this)
 
   constructor(ctx: C, config: MatrixBot.Config) {
     super(ctx, config, 'matrix')
@@ -104,6 +106,27 @@ export class MatrixBot<C extends Context = Context> extends Bot<C, MatrixBot.Con
   async getMessage(channelId: string, messageId: string) {
     const event = await this.internal.getEvent(channelId, messageId)
     return await adaptMessage(this, event)
+  }
+
+  isVirtualUser(userId: string) {
+    return this.virtualUsers.owns(userId)
+  }
+
+  async sendAs(channelId: string, content: segment.Fragment, author: VirtualAuthor): Promise<string[] | undefined> {
+    let internal: Matrix.Internal | undefined
+    try {
+      internal = await this.virtualUsers.prepare(channelId, author)
+    } catch {
+      this.logger.warn('Could not prepare a Matrix virtual user in room %s', channelId)
+    }
+    if (!internal) return
+    const options: NonNullable<Parameters<MatrixBot['sendMessage']>[3]> & { [virtualUser]: Matrix.Internal } = { [virtualUser]: internal }
+    try {
+      return await this.sendMessage(channelId, content, undefined, options)
+    } catch (error) {
+      this.virtualUsers.forgetRoom(internal, channelId)
+      throw error
+    }
   }
 
   async deleteMessage(channelId: string, messageId: string) {
@@ -205,6 +228,7 @@ export namespace MatrixBot {
     host?: string
     path?: string
     keepOnline?: boolean
+    virtualUserPrefix?: string
   }
 
   export const Config: Schema<Config> = Schema.object({
@@ -217,6 +241,7 @@ export namespace MatrixBot {
     endpoint: Schema.string().description('Matrix Homeserver 地址。默认为 `https://{host}`。'),
     path: Schema.string().description('Matrix Application Service 的路径。默认为 `/matrix`。').default('/matrix'),
     keepOnline: Schema.boolean().description('连接期间定期刷新机器人在 Matrix 上的在线状态。').default(false),
+    virtualUserPrefix: Schema.string().description('应用服务为虚拟用户预留的本地用户名开头。'),
     ...omit(HTTP.Config.dict, ['endpoint']),
   })
 }

@@ -12,5 +12,6 @@ export * from './http'
 export * from './message'
 export * from './types'
 export * from './utils'
+export type { VirtualAuthor } from './virtual-user'
 
 export default MatrixBot

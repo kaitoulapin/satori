@@ -62,7 +62,8 @@ export class HttpAdapter<C extends Context = Context> extends Adapter<C, MatrixB
     if (txnId === this.txnId) return
     this.txnId = txnId
     for (const event of events) {
-      const inRoom = bots.filter(bot => bot.userId !== event.sender && bot.rooms.includes(event.room_id))
+      const inRoom = bots.filter(bot => bot.userId !== event.sender && bot.rooms.includes(event.room_id)
+        && !(event.type === 'm.room.message' && bot.isVirtualUser(event.sender)))
       let bot: MatrixBot
       if (event.type === 'm.room.member'
         && (event.content as M_ROOM_MEMBER).membership === 'invite'
